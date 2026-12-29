@@ -1,0 +1,11 @@
+# Build outputs
+/tracktrim
+/dist/
+*.test
+*.out
+coverage.*
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
