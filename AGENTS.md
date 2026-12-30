@@ -34,6 +34,7 @@ Extend the owning package for new behavior; do not create a new package or abstr
 - Safety invariants that must not regress: never overwrite an existing destination or `.bak`; write output to a temporary `.tracktrim-*` file in the destination directory, validate stream count/codecs/`default`/`forced` dispositions/duration, then commit; verify source size and mtime before commit; restore `.bak` if replacement fails; never transcode or change container as a fallback; preserve original file permissions, chapters, and stream metadata.
 - Tests: standard `testing` only; table-driven unit tests in the owning package; TUI model tests strip ANSI; integration tests use `//go:build integration` and real `ffmpeg`/`ffprobe`.
 - Verification before finishing: `go test ./...`, `go test -race ./...`, and `go vet ./...`. Integration tests: `go test -race -tags=integration ./internal/cli` (requires `ffmpeg` and `ffprobe`).
+- Documentation sync: on every change, verify `README.md` and `AGENTS.md` still match the project and update them in the same change — user-visible behavior, prompts and wording, requirements, dependencies, structure, and development rules. When the human explicitly changes a requirement, update its stated text too; do not leave stale docs.
 
 ## Git
 
