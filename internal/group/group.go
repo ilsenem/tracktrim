@@ -12,7 +12,7 @@ import (
 
 // Group is a set of files with identical ordered audio and subtitle tracks.
 type Group struct {
-	ID            string // "G1", "G2", ...
+	ID            string // "Group 1", "Group 2", ...
 	Files         []media.File
 	Audio         []media.Stream
 	Subtitles     []media.Stream
@@ -95,13 +95,7 @@ func BuildGroups(files []media.File) []Group {
 			idx = len(groups)
 			index[key] = idx
 			keepAudio := make([]bool, len(f.Audio))
-			for i := range keepAudio {
-				keepAudio[i] = true
-			}
 			keepSubtitles := make([]bool, len(f.Subtitles))
-			for i := range keepSubtitles {
-				keepSubtitles[i] = true
-			}
 			groups = append(groups, Group{
 				Files:         []media.File{f},
 				Audio:         append([]media.Stream(nil), f.Audio...),
@@ -134,7 +128,7 @@ func BuildGroups(files []media.File) []Group {
 	sorted := make([]Group, len(groups))
 	for i, idx := range order {
 		sorted[i] = groups[idx]
-		sorted[i].ID = "G" + strconv.Itoa(i+1)
+		sorted[i].ID = "Group " + strconv.Itoa(i+1)
 	}
 	return sorted
 }

@@ -3,6 +3,7 @@ package group
 import (
 	"io/fs"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"tracktrim/internal/media"
@@ -88,8 +89,8 @@ func TestBuildGroupsSameKeyDifferentIndicesAndAttachments(t *testing.T) {
 		t.Fatalf("groups len = %d, want 2", len(groups))
 	}
 	g1 := groups[0]
-	if g1.ID != "G1" || len(g1.Files) != 2 {
-		t.Fatalf("first group = %s with %d files, want G1 with 2", g1.ID, len(g1.Files))
+	if g1.ID != "Group 1" || len(g1.Files) != 2 {
+		t.Fatalf("first group = %s with %d files, want Group 1 with 2", g1.ID, len(g1.Files))
 	}
 	if g1.Files[0].RelPath != "a.mkv" || g1.Files[1].RelPath != "b.mkv" {
 		t.Errorf("group files = %q, %q", g1.Files[0].RelPath, g1.Files[1].RelPath)
@@ -97,11 +98,11 @@ func TestBuildGroupsSameKeyDifferentIndicesAndAttachments(t *testing.T) {
 	if len(g1.Audio) != 2 || len(g1.Subtitles) != 1 {
 		t.Errorf("group tracks = %d audio, %d subtitles", len(g1.Audio), len(g1.Subtitles))
 	}
-	if !reflect.DeepEqual(g1.KeepAudio, []bool{true, true}) || !reflect.DeepEqual(g1.KeepSubtitles, []bool{true}) {
+	if !reflect.DeepEqual(g1.KeepAudio, []bool{false, false}) || !reflect.DeepEqual(g1.KeepSubtitles, []bool{false}) {
 		t.Errorf("keep defaults = %v / %v", g1.KeepAudio, g1.KeepSubtitles)
 	}
 	g2 := groups[1]
-	if g2.ID != "G2" || len(g2.Files) != 1 || g2.Files[0].RelPath != "c.mkv" {
+	if g2.ID != "Group 2" || len(g2.Files) != 1 || g2.Files[0].RelPath != "c.mkv" {
 		t.Fatalf("second group = %+v", g2)
 	}
 	if len(g2.Audio) != 0 || len(g2.Subtitles) != 0 || len(g2.KeepAudio) != 0 || len(g2.KeepSubtitles) != 0 {
@@ -184,7 +185,7 @@ func TestBuildGroupsSortingAndIDs(t *testing.T) {
 		}
 	}
 	for i, g := range groups {
-		wantID := "G" + string(rune('1'+i))
+		wantID := "Group " + strconv.Itoa(i+1)
 		if g.ID != wantID {
 			t.Errorf("groups[%d].ID = %q, want %q", i, g.ID, wantID)
 		}
@@ -244,9 +245,12 @@ func TestBuildJobsRemovesExactSelectedStreams(t *testing.T) {
 
 	groups := BuildGroups([]media.File{f1, f2, f3, f4})
 	for i := range groups {
-		if groups[i].Files[0].RelPath == "b.mkv" || groups[i].Files[0].RelPath == "a.mkv" {
+		switch groups[i].Files[0].RelPath {
+		case "b.mkv", "a.mkv":
 			groups[i].KeepAudio = []bool{false, true}
 			groups[i].KeepSubtitles = []bool{false, false}
+		case "kept.mkv":
+			groups[i].KeepAudio = []bool{true}
 		}
 	}
 

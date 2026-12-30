@@ -67,45 +67,59 @@ func (s *session) askKeep(prompt string, n int) ([]bool, bool, int) {
 	}
 }
 
+func resolveOutputDir(rootDir, defaultDir, input string) (string, error) {
+	candidate := defaultDir
+	if strings.TrimSpace(input) != "" {
+		expanded, err := expandHome(input)
+		if err != nil {
+			return "", fmt.Errorf("invalid directory: %w", err)
+		}
+		abs, err := filepath.Abs(expanded)
+		if err != nil {
+			return "", fmt.Errorf("invalid directory: %w", err)
+		}
+		candidate = abs
+	}
+	candidate = filepath.Clean(candidate)
+	if candidate == filepath.Clean(rootDir) {
+		return "", errors.New("destination directory must be different from the source directory")
+	}
+	info, err := os.Stat(candidate)
+	if err == nil {
+		if !info.IsDir() {
+			return "", fmt.Errorf("destination exists and is not a directory: %s", candidate)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("cannot use destination %s: %w", candidate, err)
+	}
+	return candidate, nil
+}
+
 func (s *session) askOutputDir(rootDir, defaultDir string) (string, bool, int) {
-	cleanRoot := filepath.Clean(rootDir)
 	prompt := fmt.Sprintf("Destination directory [%s]: ", defaultDir)
 	for {
 		line, ok, code := s.ask(prompt)
 		if !ok {
 			return "", false, code
 		}
-		candidate := defaultDir
-		if line != "" {
-			expanded, err := expandHome(line)
-			if err != nil {
-				fmt.Fprintf(s.out, "Invalid directory: %v\n", err)
-				continue
-			}
-			abs, err := filepath.Abs(expanded)
-			if err != nil {
-				fmt.Fprintf(s.out, "Invalid directory: %v\n", err)
-				continue
-			}
-			candidate = abs
-		}
-		candidate = filepath.Clean(candidate)
-		if candidate == cleanRoot {
-			fmt.Fprintln(s.out, "Destination directory must be different from the source directory.")
+		dir, err := resolveOutputDir(rootDir, defaultDir, line)
+		if err != nil {
+			fmt.Fprintln(s.out, err)
 			continue
 		}
-		info, err := os.Stat(candidate)
-		if err == nil {
-			if !info.IsDir() {
-				fmt.Fprintf(s.out, "Destination exists and is not a directory: %s\n", candidate)
-				continue
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			fmt.Fprintf(s.out, "Cannot use destination %s: %v\n", candidate, err)
-			continue
-		}
-		return candidate, true, 0
+		return dir, true, 0
 	}
+}
+
+func summarizePlan(files []media.File, groups []group.Group) (jobs []group.Job, removedAudio, removedSubtitles, unchanged, losingAllAudio int) {
+	jobs = group.BuildJobs(groups)
+	for _, j := range jobs {
+		removedAudio += j.RemovedAudio
+		removedSubtitles += j.RemovedSubtitles
+	}
+	unchanged = len(files) - len(jobs)
+	losingAllAudio = group.CountFilesLosingAllAudio(groups)
+	return jobs, removedAudio, removedSubtitles, unchanged, losingAllAudio
 }
 
 func formatKeep(keep []bool) (kept, removed string) {
@@ -176,22 +190,7 @@ func writeTrackSection(w io.Writer, title string, streams []media.Stream) {
 
 func writeGroupsOverview(w io.Writer, groups []group.Group) {
 	for _, g := range groups {
-		fmt.Fprintf(w, "%s — %d files", g.ID, len(g.Files))
-		if len(g.Files) > 0 {
-			limit := len(g.Files)
-			if limit > 3 {
-				limit = 3
-			}
-			examples := make([]string, 0, limit)
-			for _, f := range g.Files[:limit] {
-				examples = append(examples, f.RelPath)
-			}
-			fmt.Fprintf(w, ": %s", strings.Join(examples, ", "))
-			if len(g.Files) > 3 {
-				fmt.Fprintf(w, " ... +%d more", len(g.Files)-3)
-			}
-		}
-		fmt.Fprintln(w)
+		fmt.Fprintln(w, formatGroupHeading(g))
 		writeTrackSection(w, "Audio", g.Audio)
 		writeTrackSection(w, "Subtitles", g.Subtitles)
 	}
@@ -260,18 +259,63 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return 127
 	}
 
-	terminal := isTerminal(stdout)
-	var onScanProgress func(done, total int)
-	if terminal {
-		onScanProgress = func(done, total int) {
-			fmt.Fprintf(stdout, "\rAnalyzed %d/%d", done, total)
-			if done == total {
-				fmt.Fprintln(stdout)
+	if useTUI(stdin, stdout) {
+		res, runErr := runTUI(ctx, rootDir, *depth, ffprobePath, ffmpegPath, stdin, stdout)
+		if runErr != nil {
+			if ctx.Err() != nil {
+				return 130
 			}
+			fmt.Fprintf(stderr, "%v\n", runErr)
+			return 1
 		}
+		for _, issue := range res.issues {
+			fmt.Fprintf(stderr, "%s: %v\n", issue.RelPath, issue.Err)
+		}
+		if res.fatalErr != nil {
+			if ctx.Err() != nil {
+				return 130
+			}
+			fmt.Fprintf(stderr, "%v\n", res.fatalErr)
+			return 1
+		}
+		if res.noMedia {
+			fmt.Fprintln(stdout, noMediaMsg)
+			if len(res.issues) > 0 {
+				return 1
+			}
+			return 0
+		}
+		if res.nothingToDo {
+			fmt.Fprintln(stdout, nothingToDoMsg)
+			if len(res.issues) > 0 {
+				return 1
+			}
+			return 0
+		}
+		if res.cancelledAtPrompt {
+			fmt.Fprintln(stdout, "Cancelled.")
+			return 0
+		}
+		if res.exitCode == 130 && !res.canceled {
+			return 130
+		}
+		for _, jobErr := range res.jobErrs {
+			fmt.Fprintf(stderr, "%s: %v\n", jobErr.relPath, jobErr.err)
+		}
+		fmt.Fprintln(stdout, "Summary:")
+		fmt.Fprintf(stdout, "processed: %d\n", res.processed)
+		fmt.Fprintf(stdout, "failed: %d\n", res.failed)
+		fmt.Fprintf(stdout, "unchanged: %d\n", res.unchanged)
+		if res.canceled || res.exitCode == 130 {
+			return 130
+		}
+		if res.failed > 0 || len(res.issues) > 0 {
+			return 1
+		}
+		return 0
 	}
 
-	files, issues, err := media.Scan(ctx, rootDir, *depth, ffprobePath, onScanProgress)
+	files, issues, err := media.Scan(ctx, rootDir, *depth, ffprobePath, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 130
@@ -293,7 +337,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			writeIssues()
 			return 1
 		}
-		fmt.Fprintln(stdout, "No media files found")
+		fmt.Fprintln(stdout, noMediaMsg)
 		return 0
 	}
 	hadScanIssues := len(issues) > 0
@@ -344,7 +388,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	jobs := group.BuildJobs(groups)
 	if len(jobs) == 0 {
-		fmt.Fprintln(stdout, "No tracks selected for removal. Nothing to do.")
+		fmt.Fprintln(stdout, nothingToDoMsg)
 		if hadScanIssues {
 			return 1
 		}
@@ -352,9 +396,9 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 
 	fmt.Fprintln(stdout, "Output mode:")
-	fmt.Fprintln(stdout, "1) copy changed files to another directory (default)")
-	fmt.Fprintln(stdout, "2) back up originals as <file>.bak and replace")
-	fmt.Fprintln(stdout, "3) replace originals")
+	fmt.Fprintf(stdout, "1) %s (default)\n", modeLabels[0])
+	fmt.Fprintf(stdout, "2) %s\n", modeLabels[1])
+	fmt.Fprintf(stdout, "3) %s\n", modeLabels[2])
 	var mode remux.Mode
 	for {
 		line, ok, code := s.ask("Mode [1]: ")
@@ -386,30 +430,19 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 
-	var removedAudio, removedSubtitles int
-	for _, j := range jobs {
-		removedAudio += j.RemovedAudio
-		removedSubtitles += j.RemovedSubtitles
-	}
-	unchanged := len(files) - len(jobs)
-	losingAllAudio := group.CountFilesLosingAllAudio(groups)
+	jobs, removedAudio, removedSubtitles, unchanged, losingAllAudio := summarizePlan(files, groups)
 
 	fmt.Fprintln(stdout, "Preview:")
-	fmt.Fprintf(stdout, "files to process: %d\n", len(jobs))
-	fmt.Fprintf(stdout, "unchanged: %d\n", unchanged)
-	fmt.Fprintf(stdout, "audio tracks to remove: %d\n", removedAudio)
-	fmt.Fprintf(stdout, "subtitles to remove: %d\n", removedSubtitles)
-	switch mode {
-	case remux.ModeCopy:
-		fmt.Fprintln(stdout, "mode: copy changed files to another directory")
-		fmt.Fprintf(stdout, "output directory: %s\n", outputRoot)
-	case remux.ModeBackup:
-		fmt.Fprintln(stdout, "mode: back up originals as <file>.bak and replace")
-	case remux.ModeReplace:
-		fmt.Fprintln(stdout, "mode: replace originals")
+	fmt.Fprintf(stdout, "%s: %d\n", labelFiles, len(jobs))
+	fmt.Fprintf(stdout, "%s: %d\n", labelUnchanged, unchanged)
+	fmt.Fprintf(stdout, "%s: %d\n", labelRemoveAudio, removedAudio)
+	fmt.Fprintf(stdout, "%s: %d\n", labelRemoveSubs, removedSubtitles)
+	fmt.Fprintf(stdout, "%s: %s\n", labelMode, modeLabels[mode])
+	if mode == remux.ModeCopy {
+		fmt.Fprintf(stdout, "%s: %s\n", labelOutputDir, outputRoot)
 	}
 	if losingAllAudio > 0 {
-		fmt.Fprintf(stdout, "Warning: %d file(s) will lose all audio tracks.\n", losingAllAudio)
+		fmt.Fprintln(stdout, allAudioWarning(losingAllAudio))
 	}
 
 	answer, ok, code := s.ask("Proceed? [y/N]: ")
@@ -435,11 +468,6 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 
 	runner := remux.Runner{FFmpegPath: ffmpegPath, FFprobePath: ffprobePath}
-	var totalBytes int64
-	for _, j := range jobs {
-		totalBytes += j.Size
-	}
-	var completedBytes int64
 	processed, failed := 0, 0
 	canceled := false
 
@@ -449,37 +477,20 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			break
 		}
 		i := idx + 1
-		if terminal {
-			renderProgress(stdout, i, len(jobs), completedBytes, totalBytes, job,
-				remux.Progress{Known: job.Duration > 0, Fraction: 0})
-		} else {
-			fmt.Fprintf(stdout, "Processing %d/%d %s\n", i, len(jobs), job.RelPath)
-		}
-
-		var progressCb func(remux.Progress)
-		if terminal {
-			progressCb = func(p remux.Progress) {
-				renderProgress(stdout, i, len(jobs), completedBytes, totalBytes, job, p)
-			}
-		}
-		execErr := runner.Execute(ctx, job, mode, outputRoot, progressCb)
-		if terminal {
-			fmt.Fprintln(stdout)
-		} else {
-			fmt.Fprintf(stdout, "Done %d/%d %s\n", i, len(jobs), job.RelPath)
-		}
+		fmt.Fprintf(stdout, "Processing %d/%d %s\n", i, len(jobs), job.RelPath)
+		execErr := runner.Execute(ctx, job, mode, outputRoot, nil)
 		if execErr != nil {
 			if errors.Is(execErr, context.Canceled) {
 				canceled = true
 				break
 			}
 			failed++
+			fmt.Fprintf(stdout, "Failed %d/%d %s\n", i, len(jobs), job.RelPath)
 			fmt.Fprintf(stderr, "%s: %v\n", job.RelPath, execErr)
-			completedBytes += job.Size
 			continue
 		}
 		processed++
-		completedBytes += job.Size
+		fmt.Fprintf(stdout, "Done %d/%d %s\n", i, len(jobs), job.RelPath)
 	}
 
 	fmt.Fprintln(stdout, "Summary:")

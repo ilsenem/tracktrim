@@ -309,8 +309,8 @@ func TestCLIIntegrationCopy(t *testing.T) {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
 	for _, want := range []string{
-		"G1 — 2 files",
-		"G2 — 1 files",
+		"Group 1 — 2 files",
+		"Group 2 — 1 files",
 		"one.mkv",
 		"single.mkv",
 		"Processing 1/2 one.mkv",

@@ -1,12 +1,10 @@
 package cli
 
 import (
-	"fmt"
 	"io"
+	"math"
 	"os"
-
-	"tracktrim/internal/group"
-	"tracktrim/internal/remux"
+	"strings"
 )
 
 func isTerminal(w io.Writer) bool {
@@ -21,40 +19,38 @@ func isTerminal(w io.Writer) bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-func clampProgress(f float64) float64 {
-	if f < 0 {
-		return 0
+func isTerminalReader(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
 	}
-	if f > 1 {
-		return 1
+	info, err := f.Stat()
+	if err != nil {
+		return false
 	}
-	return f
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
-func renderProgress(
-	w io.Writer,
-	fileIndex, fileCount int,
-	completedBytes, totalBytes int64,
-	job group.Job,
-	p remux.Progress,
-) {
-	overall := 100.0
-	if totalBytes > 0 {
-		cur := float64(completedBytes)
-		if p.Known {
-			cur += clampProgress(p.Fraction) * float64(job.Size)
-		}
-		overall = cur / float64(totalBytes) * 100
+func useTUI(stdin io.Reader, stdout io.Writer) bool {
+	return isTerminalReader(stdin) && isTerminal(stdout) && os.Getenv("TERM") != "dumb"
+}
+
+func progressBar(fraction float64, width int) string {
+	if width < 1 {
+		width = 10
 	}
-	if overall < 0 {
-		overall = 0
-	} else if overall > 100 {
-		overall = 100
+	clamped := fraction
+	if clamped < 0 {
+		clamped = 0
+	} else if clamped > 1 {
+		clamped = 1
 	}
-	fileFraction := "?"
-	if p.Known {
-		fileFraction = fmt.Sprintf("%.0f%%", clampProgress(p.Fraction)*100)
+	filled := int(math.Round(clamped * float64(width)))
+	if filled < 0 {
+		filled = 0
+	} else if filled > width {
+		filled = width
 	}
-	fmt.Fprintf(w, "\r[file %d/%d] %.0f%% overall | %s %s",
-		fileIndex, fileCount, overall, job.RelPath, fileFraction)
+	return barFilledStyle.Render(strings.Repeat("█", filled)) +
+		barEmptyStyle.Render(strings.Repeat("░", width-filled))
 }

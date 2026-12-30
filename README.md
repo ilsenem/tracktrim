@@ -2,7 +2,7 @@
 
 `tracktrim` is a terminal utility for removing unwanted audio and subtitle tracks from media files without re-encoding.
 
-It recursively scans a directory, groups files with identical audio/subtitle track sets, lets you interactively choose which tracks to keep for each group, and remuxes only the changed files with `ffmpeg -c copy`. Video, audio, and subtitle streams keep their original encoded data; no GPU or software transcoding is involved.
+It recursively scans a directory, groups files with identical audio/subtitle track sets, and opens an interactive TUI with color-coded sections where you choose which tracks to keep for each group. It then remuxes only the changed files with `ffmpeg -c copy`. Video, audio, and subtitle streams keep their original encoded data; no GPU or software transcoding is involved.
 
 ## Requirements
 
@@ -95,19 +95,23 @@ A file is considered a media file only if `ffprobe` reports at least one video s
 
 ## Interactive flow
 
-1. **Scan** the selected directory up to the requested depth.
-2. Review the **group overview**. Files with the same ordered audio and subtitle tracks are grouped together as `G1`, `G2`, ...; the overview lists the track details for each group.
-3. For every group and each non-empty track type, choose what to keep:
-   - press Enter or type `all` to keep everything;
-   - type `none` to remove all tracks of that type (removing all audio is allowed, with a warning in the preview);
-   - enter 1-based track numbers separated by commas or spaces, e.g. `2,3` or `2 3`.
-4. Choose the **output mode**:
-   1. copy changed files to another directory (default) — the default destination is `<root>/../<root>-out`; `~` is expanded;
-   2. back up originals as `<file>.bak` and replace;
-   3. replace originals in place.
-5. Review the preview (`files to process`, `unchanged`, tracks to remove, mode, destination) and confirm with `y` or `yes`.
+1. **Scan** the selected directory up to the requested depth. A progress bar shows scan progress.
+2. **Pick tracks per group**, one screen per group titled `Group 1`, `Group 2`, ... Files with the same ordered audio and subtitle tracks share a group. Each screen shows `Audio` (cyan) and `Subtitles` (magenta) sections:
+   - `↑`/`↓` or `k`/`j` move between tracks;
+   - `Space` marks one or more tracks to keep;
+   - `Enter` confirms the group;
+   - unchecked tracks are removed; if no track in a section is checked, all tracks of that type are removed (the preview warns when all audio is removed);
+   - `Esc` cancels with exit code `0`.
+3. Choose the **output mode** with the radio list:
+   1. Copy changed files to another directory (default) — the default destination is `<root>/../<root>-out`; `~` is expanded. Empty input accepts the default, `Ctrl+U` clears the line, `Esc` cancels.
+   2. Back up originals as `<file>.bak` and replace.
+   3. Replace originals in place.
+4. Review the **preview** (files to process, unchanged, audio tracks to remove, subtitles to remove, mode, destination, and a warning if all audio will be removed). Press `y` to proceed; `n`, `Enter`, or `Esc` cancels.
+5. **Processing** shows a per-file progress bar (`finished/total files`) plus the current file and each file's status, with no per-file percentage. Failures do not stop the remaining files. `Ctrl-C` cancels, removes the temporary file, prints a partial summary after the TUI exits, and exits with code `130`. Unchanged files stay untouched and are not copied or rewritten in any mode.
 
-Unchanged files are left untouched and are not copied or rewritten in any mode.
+Colors are disabled automatically when output is not a terminal and when `NO_COLOR` is set.
+
+When stdin or stdout is not a terminal (pipes, CI), `tracktrim` falls back to line-oriented prompts with the same wording and structure: press Enter or type `all` to keep all tracks, type `none` to remove all tracks of a type, or enter 1-based track numbers separated by commas or spaces, e.g. `2,3` or `2 3`. Processing prints plain `Processing`, `Done`, and `Failed` lines and the same summary.
 
 ## Safety
 
