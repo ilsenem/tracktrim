@@ -4,31 +4,64 @@
 
 It recursively scans a directory, groups files with identical audio/subtitle track sets, lets you interactively choose which tracks to keep for each group, and remuxes only the changed files with `ffmpeg -c copy`. Video, audio, and subtitle streams keep their original encoded data; no GPU or software transcoding is involved.
 
-## Features
-
-- Recursive scanning with configurable depth (default: current directory and one level of subdirectories).
-- Grouping by ordered audio and subtitle track sets, with per-group track selection.
-- Stream-copy remuxing via `ffmpeg -c copy`; no re-encoding or quality loss.
-- Preserves stream metadata, chapters, dispositions, and original file permissions.
-- Output validation before replacing anything: stream count, codecs, `default`/`forced` flags, and duration are checked.
-- Three output modes:
-  - copy changed files to another directory;
-  - back up originals as `<file>.bak` and replace;
-  - replace originals in place.
-- Existing destinations and backups are never overwritten.
-- Temporary `.tracktrim-*` files are cleaned up on failure or cancellation.
-- Works with line-oriented prompts on macOS, Linux, and Windows; no full-screen TUI required.
-
 ## Requirements
 
-Runtime:
-
 - `ffmpeg` and `ffprobe` available in `PATH`.
+- Go 1.24 or newer only when building from source.
 
-Building from source:
+## Installing ffmpeg and ffprobe
 
-- Go 1.24 or newer.
-- No third-party Go modules.
+`ffmpeg` and `ffprobe` ship in the same FFmpeg package.
+
+**macOS**
+
+```sh
+brew install ffmpeg
+```
+
+**Debian/Ubuntu**
+
+```sh
+sudo apt update && sudo apt install ffmpeg
+```
+
+**Fedora/RHEL**
+
+```sh
+sudo dnf install ffmpeg
+```
+
+If the package is unavailable, enable RPM Fusion first.
+
+**Arch Linux**
+
+```sh
+sudo pacman -S ffmpeg
+```
+
+**Windows**
+
+```sh
+winget install --id Gyan.FFmpeg -e
+```
+
+Or with Chocolatey or Scoop:
+
+```sh
+choco install ffmpeg
+scoop install ffmpeg
+```
+
+**Manual fallback (any OS)**
+
+Download from <https://ffmpeg.org/download.html> and add its `bin` directory to `PATH`.
+
+**Verify**
+
+```sh
+ffmpeg -version
+ffprobe -version
+```
 
 ## Installation
 
@@ -76,14 +109,13 @@ A file is considered a media file only if `ffprobe` reports at least one video s
 
 Unchanged files are left untouched and are not copied or rewritten in any mode.
 
-## Safety and behavior
+## Safety
 
-- Remuxing uses explicit `-map 0:<index>` selections, `-map_metadata 0`, `-map_chapters 0`, and `-c copy`. Explicit stream dispositions preserve `default`/`forced` flags instead of letting `ffmpeg` synthesize them.
-- Output is written to a temporary file in the destination directory, probed and validated, then committed.
-- If a container cannot hold the remaining streams without transcoding (for example, an unsupported subtitle codec in MP4), that job fails and the original file is left untouched. There is no automatic container change or transcoding fallback.
-- Existing copy destinations or backup files are reported as errors and never overwritten.
-- The source file's size and modification time are checked before commit; if it changed during processing, the job fails.
-- In backup mode, if replacing the original fails after the original was renamed to `.bak`, `tracktrim` attempts to restore the backup and reports both errors if restoration also fails.
+- Stream-copy remuxing only (`ffmpeg -c copy`); no re-encoding or quality loss.
+- Output is written to a temporary `.tracktrim-*` file and validated before anything is replaced.
+- Existing copy destinations and `.bak` backups are never overwritten.
+- If a job fails (including a container that cannot hold the remaining streams without transcoding), the original file is left untouched.
+- Temporary `.tracktrim-*` files are cleaned up on failure or cancellation.
 - Pressing `Ctrl-C` cancels the current operation, removes the temporary file, prints a partial summary, and exits with code `130`.
 
 ## Exit codes
@@ -95,41 +127,6 @@ Unchanged files are left untouched and are not copied or rewritten in any mode.
 | `2` | Invalid arguments or path. |
 | `127` | `ffmpeg` or `ffprobe` was not found in `PATH`. |
 | `130` | Cancelled by signal (`SIGINT`). |
-
-## Development
-
-```sh
-go test ./...
-go test -race ./...
-go vet ./...
-```
-
-Integration tests require `ffmpeg` and `ffprobe` and are enabled with the `integration` build tag:
-
-```sh
-go test -race -tags=integration ./internal/cli
-```
-
-Project layout:
-
-```text
-cmd/tracktrim/       CLI entry point
-internal/media/      directory discovery and ffprobe parsing
-internal/group/      track grouping and job planning
-internal/remux/      ffmpeg stream-copy execution, validation, commit/rollback
-internal/cli/        prompts, preview, progress, exit codes
-```
-
-## Releasing
-
-Push a version tag to trigger the release workflow:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-GoReleaser builds binaries for macOS, Linux, and Windows (`amd64` and `arm64`), creates archives and checksums, and publishes a GitHub Release.
 
 ## License
 
